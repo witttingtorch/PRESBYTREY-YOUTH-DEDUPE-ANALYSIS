@@ -1,0 +1,97 @@
+# dedupe.py
+# Simple tool to remove duplicates from CSV/Excel/JSON files.
+# Supports exact and fuzzy deduplication.
+import argparse
+import os
+import pandas as pd
+from rapidfuzz import fuzz, process
+
+SUPPORTED_EXT = ('.csv', '.xlsx', '.xls', '.json')
+
+def load_file(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext == '.csv':
+        return pd.read_csv(path, dtype=str, keep_default_na=False)
+    elif ext in ('.xlsx', '.xls'):
+        return pd.read_excel(path, dtype=str)
+    elif ext == '.json':
+        return pd.read_json(path, dtype=str)
+    else:
+        raise ValueError(f'Unsupported file type: {ext}')
+
+def save_file(df, original_path, out_dir):
+    base = os.path.splitext(os.path.basename(original_path))[0]
+    out_path = os.path.join(out_dir, base + '_cleaned.csv')
+    df.to_csv(out_path, index=False)
+    return out_path
+
+def dedupe_exact(df, subset=None, keep='first'):
+    if subset:
+        return df.drop_duplicates(subset=subset, keep=keep)
+    return df.drop_duplicates(keep=keep)
+
+def dedupe_fuzzy(df, columns, threshold=90):
+    # Concatenate specified columns to a single key for fuzzy matching
+    key_col = '__dedupe_key__'
+    df[key_col] = df[columns].agg(' '.join, axis=1)
+    indices = list(df.index)
+    to_keep = set()
+    visited = set()
+
+    for i in indices:
+        if i in visited:
+            continue
+        visited.add(i)
+        to_keep.add(i)
+        s = df.at[i, key_col]
+        # compare to all later rows to avoid O(n^2) double checking
+        for j in indices:
+            if j <= i or j in visited:
+                continue
+            score = fuzz.token_set_ratio(s, df.at[j, key_col])
+            if score >= threshold:
+                visited.add(j)
+    return df.loc[sorted(to_keep)].drop(columns=[key_col])
+
+def process_path(path, out_dir, strategy='exact', columns=None, threshold=90):
+    if os.path.isdir(path):
+        files = [os.path.join(path,f) for f in os.listdir(path) if f.lower().endswith(SUPPORTED_EXT)]
+    else:
+        files = [path]
+    os.makedirs(out_dir, exist_ok=True)
+    report_rows = []
+    for f in files:
+        try:
+            df = load_file(f)
+        except Exception as e:
+            print(f'Failed to load {f}: {e}')
+            continue
+        original_count = len(df)
+        if strategy == 'exact':
+            cleaned = dedupe_exact(df, subset=columns)
+        else:
+            if not columns:
+                raise ValueError('Fuzzy strategy requires --columns argument')
+            cleaned = dedupe_fuzzy(df, columns=columns, threshold=threshold)
+        cleaned_count = len(cleaned)
+        out_file = save_file(cleaned, f, out_dir)
+        report_rows.append({'file': f, 'original_rows': original_count, 'cleaned_rows': cleaned_count, 'output': out_file})
+        print(f'Processed {f}: {original_count} -> {cleaned_count} -> saved to {out_file}')
+    report_df = pd.DataFrame(report_rows)
+    if not report_df.empty:
+        report_df.to_csv(os.path.join(out_dir, 'dedupe_report.csv'), index=False)
+        print('Report saved to', os.path.join(out_dir, 'dedupe_report.csv'))
+
+def main():
+    p = argparse.ArgumentParser(description='Remove duplicate rows from files (CSV/XLSX/JSON).')
+    p.add_argument('--input', '-i', required=True, help='Input file or directory')
+    p.add_argument('--output', '-o', required=True, help='Output directory to save cleaned files')
+    p.add_argument('--strategy', choices=['exact','fuzzy'], default='exact', help='Deduplication strategy')
+    p.add_argument('--columns', '-c', nargs='+', help='Columns to consider for deduplication (for fuzzy or subset exact)')
+    p.add_argument('--threshold', '-t', type=int, default=90, help='Fuzzy match threshold (0-100)')
+    args = p.parse_args()
+    cols = args.columns if args.columns else None
+    process_path(args.input, args.output, args.strategy, cols, args.threshold)
+
+if __name__ == '__main__':
+    main()

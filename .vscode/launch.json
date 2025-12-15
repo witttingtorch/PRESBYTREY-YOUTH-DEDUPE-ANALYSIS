@@ -1,0 +1,13 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Python: Run dedupe.py",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/dedupe.py",
+            "console": "integratedTerminal",
+            "args": []
+        }
+    ]
+}
